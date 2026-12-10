@@ -94,7 +94,9 @@ func plateQC(_ dir: String) {
             for line in l.split(separator: "\n") where !text.contains(xmlEscape(String(line))) && plainNumber(String(line)) == nil { missing.append("label \(line)") }
         }
         check(missing.isEmpty, "the workbook holds every sample, antibody and label (missing: \(Array(Set(missing)).sorted().prefix(8).joined(separator: ", ")))")
-        print("     exports a \(book.count / 1024) KB workbook with every sample, antibody and label")
+        // 7. the workbook carries the whole plan, and Open Plate… gets back exactly this plate from it
+        check(planInWorkbook(book) == e, "the workbook carries the plan and opens back as this exact plate")
+        print("     exports a \(book.count / 1024) KB workbook with every sample, antibody and label, and the plan inside it")
         print("")
     }
     print("\(qcPass) checks passed, \(qcFail) failed")

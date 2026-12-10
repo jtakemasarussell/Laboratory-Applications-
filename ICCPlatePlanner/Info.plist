@@ -4,6 +4,23 @@
 <dict>
 	<key>CFBundleDisplayName</key>
 	<string>ICC Plate Planner</string>
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeIconFile</key>
+			<string>AppIcon</string>
+			<key>CFBundleTypeName</key>
+			<string>ICC Plate Planner plate</string>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>LSHandlerRank</key>
+			<string>Owner</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>lab.icc.plate</string>
+			</array>
+		</dict>
+	</array>
 	<key>CFBundleExecutable</key>
 	<string>ICC Plate Planner</string>
 	<key>CFBundleIconFile</key>
@@ -15,9 +32,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.9.4</string>
+	<string>1.9.5</string>
 	<key>CFBundleVersion</key>
-	<string>35</string>
+	<string>36</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>13.0</string>
 	<key>NSHighResolutionCapable</key>
@@ -32,9 +49,12 @@
 			<key>UTTypeConformsTo</key>
 			<array>
 				<string>public.json</string>
+				<string>public.data</string>
 			</array>
 			<key>UTTypeDescription</key>
 			<string>ICC Plate Planner plate</string>
+			<key>UTTypeIconFile</key>
+			<string>AppIcon</string>
 			<key>UTTypeIdentifier</key>
 			<string>lab.icc.plate</string>
 			<key>UTTypeTagSpecification</key>

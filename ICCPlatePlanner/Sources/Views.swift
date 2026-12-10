@@ -210,6 +210,7 @@ struct ContentView: View {
             .allowsHitTesting(false)
         }
         .overlay(FxOverlay(store: store).allowsHitTesting(false).accessibilityHidden(true))
+        .sheet(isPresented: $store.showHistory) { PlanHistoryView().environmentObject(store) }
         .task { store.arrangeSoon(); if store.persist { DockPlate.shared.update(store) } }          // cards saved before secondaries were kept in order line up too
         .overlay(ConfettiLayer().accessibilityHidden(true))
         .tint(Brand.navy)

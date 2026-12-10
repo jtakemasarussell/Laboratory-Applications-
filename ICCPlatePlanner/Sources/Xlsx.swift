@@ -286,7 +286,7 @@ struct ZipWriter {
     }
 }
 
-func packageWorkbook(_ sheets: [Sheet]) -> Data {
+func packageWorkbook(_ sheets: [Sheet], plan: Data? = nil) -> Data {
     let styles = StyleBook()
     let sheetXML = sheets.map { $0.xml(styles) }
     let head = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"
@@ -304,6 +304,11 @@ func packageWorkbook(_ sheets: [Sheet]) -> Data {
         wb += "<sheet name=\"\(xmlEscape(s.name))\" sheetId=\"\(n)\" r:id=\"rId\(n)\"/>"
         rels += "<Relationship Id=\"rId\(n)\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet\(n).xml\"/>"
     }
+    // the whole plan, as a custom XML part: Excel keeps it and never shows it, and Open Plate… reads it back
+    if plan != nil {
+        types += "<Override PartName=\"/customXml/itemProps1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.customXmlProperties+xml\"/>"
+        rels += "<Relationship Id=\"rId\(sheets.count + 2)\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXml\" Target=\"../customXml/item1.xml\"/>"
+    }
     types += "</Types>"
     wb += "</sheets><calcPr calcId=\"191029\" fullCalcOnLoad=\"1\"/></workbook>"
     rels += "<Relationship Id=\"rId\(sheets.count + 1)\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/></Relationships>"
@@ -316,6 +321,11 @@ func packageWorkbook(_ sheets: [Sheet]) -> Data {
     zip.add("xl/_rels/workbook.xml.rels", rels)
     zip.add("xl/styles.xml", styles.xml())
     for (i, x) in sheetXML.enumerated() { zip.add("xl/worksheets/sheet\(i + 1).xml", x) }
+    if let plan {
+        zip.add("customXml/item1.xml", planXML(plan))
+        zip.add("customXml/itemProps1.xml", head + "<ds:datastoreItem ds:itemID=\"{\(UUID().uuidString)}\" xmlns:ds=\"http://schemas.openxmlformats.org/officeDocument/2006/customXml\"><ds:schemaRefs><ds:schemaRef ds:uri=\"\(planNamespace)\"/></ds:schemaRefs></ds:datastoreItem>")
+        zip.add("customXml/_rels/item1.xml.rels", head + "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXmlProps\" Target=\"itemProps1.xml\"/></Relationships>")
+    }
     return zip.finish()
 }
 
@@ -674,5 +684,5 @@ func buildObservationSheet(_ e: Experiment) -> Sheet {
 private func excelSerialDate(_ d: Date) -> Double { excelSerial(d) }
 
 func buildWorkbook(_ e: Experiment, _ st: Settings) -> Data {
-    packageWorkbook([buildPlanSheet(e, st), buildPlateSheet(e, st), buildObservationSheet(e)])
+    packageWorkbook([buildPlanSheet(e, st), buildPlateSheet(e, st), buildObservationSheet(e)], plan: try? encodePlate(e))
 }

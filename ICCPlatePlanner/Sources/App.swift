@@ -46,6 +46,15 @@ enum Main {
         if let i = a.firstIndex(of: "--lag-check"), a.count > i + 1 { lagCheck(a[i + 1]); return }
         if let i = a.firstIndex(of: "--fx-shot"), a.count > i + 2 { fxShot(a[i + 1], a[i + 2]); return }
         if let i = a.firstIndex(of: "--fx-shot2"), a.count > i + 2 { fxShot2(a[i + 1], a[i + 2]); return }
+        if a.contains("--persist-test") { persistTest(); return }
+        if let i = a.firstIndex(of: "--history-shot"), a.count > i + 1 { historyShot(a[i + 1]); return }
+        if let i = a.firstIndex(of: "--read-plan"), a.count > i + 1 {
+            // development: the plan carried inside an exported workbook
+            let d = (try? Data(contentsOf: URL(fileURLWithPath: a[i + 1]))) ?? Data()
+            if let e = planInWorkbook(d) { print("plan found:", PlanHistory.describe(e), "·", e.sets.map { $0.primaries.map { $0.name }.joined(separator: "+") }.joined(separator: " | ")) }
+            else { print("no plan in that workbook") }
+            return
+        }
         if a.contains("--pair-qc") { pairQC(); return }
         if a.contains("--registry-test") {
             // live: the lab's antibodies, two catalogue typos and a mislabelled secondary, checked with the registry
@@ -213,7 +222,30 @@ func sampleExperiment() -> Experiment {
     return e
 }
 
+/// Plates opened from Finder (double-clicked, dropped on the Dock icon, Open With): held until the window's
+/// plan exists when the app is just starting, then opened as Open Plate… does.
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    weak var store: Store? { didSet { flush() } }
+    private var waiting: [URL] = []
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        // tell macOS right away that .iccplate files are this app's (their icon, and double-click opens them),
+        // so it holds on every Mac as soon as an update lands, without waiting for Finder to notice
+        let app = Bundle.main.bundleURL
+        if app.pathExtension == "app" { LSRegisterURL(app as CFURL, true) }
+    }
+    func application(_ application: NSApplication, open urls: [URL]) {
+        waiting += urls.filter { ["iccplate", "json", "xlsx"].contains($0.pathExtension.lowercased()) }
+        flush()
+    }
+    private func flush() {
+        guard let store, let url = waiting.last else { return }
+        waiting = []
+        store.openPlate(at: url)
+    }
+}
+
 struct PlannerApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @StateObject private var store = Store()
 
     var body: some Scene {
@@ -222,6 +254,7 @@ struct PlannerApp: App {
                 .environmentObject(store)
                 .frame(minWidth: 1080, idealWidth: 1360, minHeight: 640, idealHeight: 860)
                 .onAppear {
+                    delegate.store = store
                     if let note = Updater.shared.noteIfJustUpdated() {
                         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { store.showToast(note, icon: "arrow.down.circle") }
                     }
@@ -243,6 +276,7 @@ struct PlannerApp: App {
                 Divider()
                 Button("Open Plate…") { store.openPlate() }.keyboardShortcut("o")
                 Button("Save Plate As…") { store.savePlate() }.keyboardShortcut("s")
+                Button("Restore Earlier Plan…") { store.showHistory = true }
                 Divider()
                 Button("Export Excel…") { store.export() }.keyboardShortcut("e")
                 Divider()
@@ -341,6 +375,12 @@ final class Store: ObservableObject {
     @Published var stainPicked = 0
     /// The plate out of focus just after a plate is opened (points of blur); it sharpens as the lid lifts.
     @Published var plateBlur: CGFloat = 0
+    /// Restore Earlier Plan… is open.
+    @Published var showHistory = false
+    /// When this copy of the app last read or wrote the saved plan, to notice another copy writing it.
+    private var knownWrite: Date?
+    /// When the last "while working" copy of the plan was kept.
+    private var lastKept = Date.distantPast
     /// Wells painted or erased during the current drag, shown at once on the plate and committed to the
     /// plan when the drag ends: painting then redraws only the plate, not every card in the window.
     let paint = PaintBuffer()
@@ -400,9 +440,11 @@ final class Store: ObservableObject {
     fileprivate var arranging = false
     fileprivate var arrangeWork: DispatchWorkItem?
 
-    private static var stateURL: URL {
-        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("ICC Plate Planner", isDirectory: true)
+    static var stateURL: URL {
+        // ICC_STATE_DIR: development checks only, so they never touch the real saved plan
+        let dir = ProcessInfo.processInfo.environment["ICC_STATE_DIR"].map { URL(fileURLWithPath: $0, isDirectory: true) }
+            ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+                .appendingPathComponent("ICC Plate Planner", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir.appendingPathComponent("state.json")
     }
@@ -451,13 +493,18 @@ final class Store: ObservableObject {
             exp = loaded; settings = s.settings; library = lib
         } else {
             // A saved file that cannot be read is kept as a backup instead of being overwritten.
+            var salvaged: Experiment? = nil
             if FileManager.default.fileExists(atPath: Self.stateURL.path) {
                 let stamp = Int(Date().timeIntervalSince1970)
                 try? FileManager.default.copyItem(at: Self.stateURL, to: Self.stateURL.deletingLastPathComponent().appendingPathComponent("state.unreadable-\(stamp).json"))
+                // the plan alone can often still be read when something else in the file cannot
+                salvaged = (try? Data(contentsOf: Self.stateURL)).flatMap(PlanHistory.planOnly)
             }
-            exp = .starter; settings = Settings(); library = .seed
+            exp = salvaged ?? .starter; settings = Settings(); library = .seed
         }
         UserDefaults.standard.set(Library.seedVersion, forKey: "librarySeedVersion")
+        knownWrite = Self.savedDate()
+        PlanHistory.keepCopy(exp, reason: "When the app opened")
         if let first = exp.sets.first { tool = .paint(first.id) }
         if merged { save() }   // keep the newly added department antibodies
         let nc = NotificationCenter.default
@@ -466,7 +513,11 @@ final class Store: ObservableObject {
             self?.appActive = false
             self?.writeNow()
         })
-        observers.append(nc.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in self?.writeNow() })
+        observers.append(nc.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self else { return }
+            self.writeNow()
+            PlanHistory.keepCopy(self.exp, reason: "When the app was closed")
+        })
         DispatchQueue.main.async { [weak self] in self?.appActive = NSApp?.isActive ?? false }
     }
 
@@ -493,8 +544,33 @@ final class Store: ObservableObject {
         saveWork?.cancel()
         saveWork = nil
         guard persist else { return }
+        // another copy of the app has written the saved plan since this one last read or wrote it: keep its
+        // version before writing over it
+        if let mod = Self.savedDate(), let known = knownWrite, mod.timeIntervalSince(known) > 0.001,
+           let d = try? Data(contentsOf: Self.stateURL), let other = try? JSONDecoder().decode(SavedState.self, from: d), other.exp != exp {
+            PlanHistory.keepCopy(other.exp, reason: "Saved by another copy of the app", force: true)
+        }
         let s = SavedState(exp: exp, settings: settings, library: library)
-        if let d = try? JSONEncoder().encode(s) { try? d.write(to: Self.stateURL, options: .atomic) }
+        if let d = try? JSONEncoder().encode(s), (try? d.write(to: Self.stateURL, options: .atomic)) != nil {
+            knownWrite = Self.savedDate()
+        }
+        // and a dated copy every few minutes of work
+        if Date().timeIntervalSince(lastKept) > 180, PlanHistory.keepCopy(exp, reason: "While working") { lastKept = Date() }
+    }
+
+    private static func savedDate() -> Date? {
+        (try? FileManager.default.attributesOfItem(atPath: stateURL.path))?[.modificationDate] as? Date
+    }
+
+    /// Restore Earlier Plan…: the current plan is kept first, and Undo brings it back.
+    func restorePlan(_ e: Experiment, from date: Date) {
+        if persist { PlanHistory.keepCopy(exp, reason: "Before restoring an earlier plan") }
+        lastChange = .distantPast
+        exp = e
+        selectedWell = nil
+        duplicateSource = nil
+        validateTool()
+        showToast("Restored the plan from \(date.formatted(date: .abbreviated, time: .shortened)). Undo brings back the one before.", icon: "clock.arrow.circlepath")
     }
 
     private func recordUndo(_ old: Experiment) {
@@ -782,6 +858,7 @@ final class Store: ObservableObject {
     }
 
     func removeSet(_ id: UUID) {
+        if persist { PlanHistory.keepCopy(exp, reason: "Before removing a stain") }
         var e = exp
         for i in e.wells.indices where e.wells[i] == id { e.wells[i] = nil }
         if let k = e.sets.firstIndex(where: { $0.id == id }) {
@@ -796,6 +873,7 @@ final class Store: ObservableObject {
     }
 
     func clearPlate() {
+        if persist { PlanHistory.keepCopy(exp, reason: "Before clearing the plate") }
         let fx = FxCenter.shared
         if motion, fx.usable {
             let ids = exp.sets.map { $0.id }
@@ -829,6 +907,7 @@ final class Store: ObservableObject {
     }
 
     func newExperiment() {
+        if persist { PlanHistory.keepCopy(exp, reason: "Before a new experiment") }
         var e = exp
         e.date = Date(); e.samples = [Sample()]; e.day = ""; e.hasDay0 = false; e.blockingOverride = nil
         for i in e.sets.indices { e.sets[i].volumeOverride = nil }
@@ -882,12 +961,29 @@ final class Store: ObservableObject {
     func openPlate() {
         NSApp.keyWindow?.makeFirstResponder(nil)
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = [plateFileType, .json]
+        // a saved plate, or a workbook this app exported: it carries the whole plan inside it
+        panel.allowedContentTypes = [plateFileType, .json] + (UTType(filenameExtension: "xlsx").map { [$0] } ?? [])
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        openPlate(at: url)
+    }
+
+    /// Opens a saved plate, or the plan carried in an exported workbook: from Open Plate… or from Finder.
+    func openPlate(at url: URL) {
         do {
-            let loaded = try decodePlate(Data(contentsOf: url))
+            let data = try Data(contentsOf: url)
+            let loaded: Experiment
+            if url.pathExtension.lowercased() == "xlsx" {
+                guard let e = planInWorkbook(data) else {
+                    throw NSError(domain: "ICCPlatePlanner", code: 3, userInfo: [NSLocalizedDescriptionKey:
+                        "This workbook doesn't carry a plan. Workbooks exported from ICC Plate Planner 1.9.5 or later carry the whole plan and open here."])
+                }
+                loaded = e
+            } else {
+                loaded = try decodePlate(data)
+            }
+            if persist { PlanHistory.keepCopy(exp, reason: "Before opening \(url.lastPathComponent)") }
             lastChange = .distantPast   // loading always starts a new undo group
             fxQuietUntil = Date().addingTimeInterval(1.2)
             DyeFlash.quiet(for: 2)
@@ -917,8 +1013,14 @@ final class Store: ObservableObject {
         if let t = UTType(filenameExtension: "xlsx") { panel.allowedContentTypes = [t] }
         panel.canCreateDirectories = true
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        exportTo(url)
+    }
+
+    /// Writes the workbook to `url` and shows the export window.
+    func exportTo(_ url: URL) {
         do {
             try buildWorkbook(exp, settings).write(to: url, options: .atomic)
+            if persist { PlanHistory.keepCopy(exp, reason: "Exported to \(url.lastPathComponent)", force: true) }
             library.remember(exp.sets)
             FreezerLog.touch(exp.sets.flatMap { $0.primaries.map { $0.name } + $0.secondaries.map { $0.name } })
             tap(.levelChange)
