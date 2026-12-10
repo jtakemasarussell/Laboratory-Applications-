@@ -231,7 +231,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // tell macOS right away that .iccplate files are this app's (their icon, and double-click opens them),
         // so it holds on every Mac as soon as an update lands, without waiting for Finder to notice
         let app = Bundle.main.bundleURL
-        if app.pathExtension == "app" { LSRegisterURL(app as CFURL, true) }
+        guard app.pathExtension == "app" else { return }
+        LSRegisterURL(app as CFURL, true)
+        // once: plates were declared as JSON before 1.9.6, and Quick Look kept a page-of-text thumbnail for
+        // each one it had seen. Clearing its thumbnail cache lets Finder draw them with the plate icon.
+        let d = UserDefaults.standard
+        if d.integer(forKey: "plateIconsRefreshed") < 1 {
+            d.set(1, forKey: "plateIconsRefreshed")
+            let ql = Process()
+            ql.executableURL = URL(fileURLWithPath: "/usr/bin/qlmanage")
+            ql.arguments = ["-r", "cache"]
+            ql.standardOutput = FileHandle.nullDevice
+            ql.standardError = FileHandle.nullDevice
+            try? ql.run()
+        }
     }
     func application(_ application: NSApplication, open urls: [URL]) {
         waiting += urls.filter { ["iccplate", "json", "xlsx"].contains($0.pathExtension.lowercased()) }
@@ -313,7 +326,8 @@ struct PlateFile: Codable {
     var exp: Experiment
 }
 
-let plateFileType = UTType(exportedAs: "lab.icc.plate", conformingTo: .json)
+// the app's own data (still JSON inside): declared as JSON, Finder drew every plate as a page of text
+let plateFileType = UTType(exportedAs: "lab.icc.plate", conformingTo: .data)
 
 func encodePlate(_ e: Experiment) throws -> Data {
     let enc = JSONEncoder()
